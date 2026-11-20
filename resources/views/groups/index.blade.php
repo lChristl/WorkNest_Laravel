@@ -36,12 +36,12 @@
 
                         @if ($group->owner_id === auth()->id())
                             <div class="flex shrink-0 items-center gap-1">
-                                @if ($group->pending_updates_count > 0)
+                                @if ($group->review_count > 0)
                                     <span class="rounded-full bg-amber-200 px-2 py-0.5 text-xs font-bold text-amber-900">
-                                        {{ $group->pending_updates_count }} to review
+                                        {{ $group->review_count }} to review
                                     </span>
                                 @endif
-                                <span class="rounded-full bg-leaf px-2 py-0.5 text-xs font-bold">Owner</span>
+                                <span class="rounded-full bg-leaf px-2 py-0.5 text-xs font-bold">Lead</span>
                             </div>
                         @endif
                     </div>
@@ -56,9 +56,14 @@
                         {{ $group->tasks_count }} {{ $group->tasks_count === 1 ? 'task' : 'tasks' }}
                     </p>
                     @if ($group->tasks_count > 0)
+                        @php
+                            $assigned = (int) ($group->assigned_percent ?? 0);
+                            $approvedSum = (int) ($group->approved_percent ?? 0);
+                            $groupPercent = $assigned > 0 ? (int) round($approvedSum / $assigned * 100) : 0;
+                        @endphp
                         <div class="mt-3">
-                            <p class="mb-1 text-xs opacity-80">{{ $group->done_tasks_count }} of {{ $group->tasks_count }} done</p>
-                            <x-progress-bar :value="$group->tasks_avg_progress ?? 0" />
+                            <p class="mb-1 text-xs opacity-80">{{ $group->approved_tasks_count }} of {{ $group->tasks_count }} approved</p>
+                            <x-progress-bar :value="$groupPercent" />
                         </div>
                     @endif
                 </a>

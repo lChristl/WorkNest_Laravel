@@ -36,7 +36,7 @@
                                     ->map(fn ($t) => ['kind' => 'personal', 'task' => $t, 'done' => (bool) $t->is_done])
                                     ->concat(
                                         $groupTasks->get($key, collect())
-                                            ->map(fn ($t) => ['kind' => 'group', 'task' => $t, 'done' => $t->progress >= 100])
+                                            ->map(fn ($t) => ['kind' => 'group', 'task' => $t, 'done' => $t->isApproved()])
                                     )
                                     ->sortBy(fn ($item) => $item['done'] ? 1 : 0)
                                     ->values();

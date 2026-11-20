@@ -19,9 +19,12 @@ class TaskController extends Controller
 
         $tasks = $request->user()->tasks()
             ->when($search !== '', function ($query) use ($search) {
-                $query->where(function ($q) use ($search) {
-                    $q->where('name', 'like', "%{$search}%")
-                      ->orWhere('subject', 'like', "%{$search}%");
+                // Case-insensitive search (works the same on Postgres as it did on SQLite)
+                $like = '%' . mb_strtolower($search) . '%';
+
+                $query->where(function ($q) use ($like) {
+                    $q->whereRaw('LOWER(name) LIKE ?', [$like])
+                      ->orWhereRaw('LOWER(subject) LIKE ?', [$like]);
                 });
             })
             ->orderBy('is_done')
@@ -50,9 +53,12 @@ class TaskController extends Controller
         $tasks = $request->user()->tasks()
             ->whereDate('deadline', $date)
             ->when($search !== '', function ($query) use ($search) {
-                $query->where(function ($q) use ($search) {
-                    $q->where('name', 'like', "%{$search}%")
-                      ->orWhere('subject', 'like', "%{$search}%");
+                // Case-insensitive search (works the same on Postgres as it did on SQLite)
+                $like = '%' . mb_strtolower($search) . '%';
+
+                $query->where(function ($q) use ($like) {
+                    $q->whereRaw('LOWER(name) LIKE ?', [$like])
+                      ->orWhereRaw('LOWER(subject) LIKE ?', [$like]);
                 });
             })
             ->orderBy('is_done')
@@ -113,13 +119,16 @@ class TaskController extends Controller
             ->where('assigned_to', $request->user()->id)
             ->when($date !== null, fn ($query) => $query->whereDate('deadline', $date))
             ->when($search !== '', function ($query) use ($search) {
-                $query->where(function ($q) use ($search) {
-                    $q->where('name', 'like', "%{$search}%")
-                      ->orWhereHas('group', fn ($g) => $g->where('name', 'like', "%{$search}%"));
+                $like = '%' . mb_strtolower($search) . '%';
+
+                $query->where(function ($q) use ($like) {
+                    $q->whereRaw('LOWER(name) LIKE ?', [$like])
+                      ->orWhereRaw('LOWER(subject) LIKE ?', [$like])
+                      ->orWhereHas('group', fn ($g) => $g->whereRaw('LOWER(name) LIKE ?', [$like]));
                 });
             })
-            ->with(['group', 'latestUpdate'])
-            ->orderByRaw('progress >= 100')   // finished tasks go last
+            ->with('group')
+            ->orderByRaw("status = 'approved'")   // approved tasks go last
             ->orderByRaw('deadline IS NULL')  // tasks without a deadline go after the dated ones
             ->orderBy('deadline')
             ->orderBy('id')

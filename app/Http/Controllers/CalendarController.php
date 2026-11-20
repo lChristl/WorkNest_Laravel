@@ -40,7 +40,7 @@ class CalendarController extends Controller
             ->whereNotNull('deadline')
             ->whereDate('deadline', '>=', $start->toDateString())
             ->whereDate('deadline', '<=', $end->toDateString())
-            ->orderByRaw('progress >= 100')
+            ->orderByRaw("status = 'approved'")
             ->get()
             ->groupBy(fn ($task) => $task->deadline->toDateString());
 

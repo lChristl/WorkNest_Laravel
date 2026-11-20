@@ -17,10 +17,11 @@ class GroupController extends Controller
             ->withCount([
                 'members',
                 'tasks',
-                'tasks as done_tasks_count' => fn ($query) => $query->where('progress', '>=', 100),
-                'taskUpdates as pending_updates_count' => fn ($query) => $query->where('group_task_updates.status', 'pending'),
+                'tasks as approved_tasks_count' => fn ($query) => $query->where('status', 'approved'),
+                'tasks as review_count' => fn ($query) => $query->where('status', 'submitted'),
             ])
-            ->withAvg('tasks', 'progress')
+            ->withSum('tasks as assigned_percent', 'contribution_percent')
+            ->withSum(['tasks as approved_percent' => fn ($query) => $query->where('status', 'approved')], 'contribution_percent')
             ->with('owner')
             ->orderBy('groups.name')
             ->get();
@@ -61,31 +62,46 @@ class GroupController extends Controller
 
         // Soonest deadline first, tasks without a deadline last
         $tasks = $group->tasks()
-            ->with(['assignee', 'latestUpdate'])
+            ->with('assignee')
             ->orderByRaw('deadline IS NULL')
             ->orderBy('deadline')
             ->orderBy('id')
             ->get();
 
-        // Whole-group progress: the average of every task's APPROVED progress
-        $overall = $tasks->isNotEmpty() ? (int) round($tasks->avg('progress')) : 0;
-        $doneCount = $tasks->where('progress', '>=', 100)->count();
+        $approved = $tasks->where('status', 'approved');
 
-        // How many updates are waiting for the leader
-        $pendingCount = $tasks->filter(fn ($task) => $task->latestUpdate?->status === 'pending')->count();
+        // Contribution totals: what was given out, and what the lead has approved
+        $assignedPercent = (int) $tasks->sum('contribution_percent');
+        $approvedPercent = (int) $approved->sum('contribution_percent');
+        $overall = $assignedPercent > 0 ? (int) round($approvedPercent / $assignedPercent * 100) : 0;
+        $doneCount = $approved->count();
 
-        // Per-member progress, based on the tasks assigned to each person
+        // How many tasks are waiting for the lead
+        $pendingCount = $tasks->where('status', 'submitted')->count();
+
+        // Per-member numbers, based on the tasks assigned to each person
         $memberStats = $group->members->mapWithKeys(function ($member) use ($tasks) {
             $mine = $tasks->where('assigned_to', $member->id);
 
             return [$member->id => [
                 'total' => $mine->count(),
-                'done' => $mine->where('progress', '>=', 100)->count(),
-                'avg' => $mine->isNotEmpty() ? (int) round($mine->avg('progress')) : 0,
+                'done' => $mine->where('status', 'approved')->count(),
+                'approved' => (int) $mine->where('status', 'approved')->sum('contribution_percent'),
+                'waiting' => (int) $mine->where('status', 'submitted')->sum('contribution_percent'),
+                'assigned' => (int) $mine->sum('contribution_percent'),
             ]];
         });
 
-        return view('groups.show', compact('group', 'tasks', 'overall', 'doneCount', 'pendingCount', 'memberStats'));
+        return view('groups.show', compact(
+            'group',
+            'tasks',
+            'overall',
+            'assignedPercent',
+            'approvedPercent',
+            'doneCount',
+            'pendingCount',
+            'memberStats'
+        ));
     }
 
     // Delete the whole group (owner only)

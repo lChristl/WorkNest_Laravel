@@ -5,6 +5,7 @@ namespace App\Http\Controllers;
 use App\Models\Group;
 use App\Models\GroupTask;
 use App\Models\GroupTaskUpdate;
+use App\Services\GroupTaskWorkflow;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
@@ -12,12 +13,17 @@ use Illuminate\Validation\Rule;
 
 class GroupTaskController extends Controller
 {
+    public function __construct(private GroupTaskWorkflow $workflow)
+    {
+    }
+
     // Owner creates a task in the group
     public function store(Request $request, Group $group): RedirectResponse
     {
         $this->mustBeOwner($request, $group);
 
         $data = $request->validateWithBag('addTask', $this->rules($group));
+        $data['contribution_percent'] = $data['contribution_percent'] ?? 0;
 
         $group->tasks()->create($data + ['created_by' => $request->user()->id]);
 
@@ -32,10 +38,23 @@ class GroupTaskController extends Controller
 
         $data = $request->validateWithBag('editTask', $this->rules($group));
 
+        // Not sent (or left empty) means "keep the current percentage"
+        if (($data['contribution_percent'] ?? null) === null) {
+            unset($data['contribution_percent']);
+        }
+
         DB::transaction(function () use ($task, $data) {
-            // If the task goes to someone else, the old person's waiting update no longer applies
+            // If the task goes to someone else, it starts again from the beginning
             if ((string) ($data['assigned_to'] ?? '') !== (string) ($task->assigned_to ?? '')) {
                 $task->updates()->where('status', 'pending')->delete();
+
+                $data += [
+                    'status' => GroupTask::PENDING,
+                    'submission_note' => null,
+                    'submitted_at' => null,
+                    'review_note' => null,
+                    'reviewed_at' => null,
+                ];
             }
 
             $task->update($data);
@@ -55,7 +74,56 @@ class GroupTaskController extends Controller
         return back()->with('status', 'Task deleted.');
     }
 
-    // The assigned person reports their progress
+    // NEW: the assigned person hands in the task
+    public function submit(Request $request, Group $group, GroupTask $task): RedirectResponse
+    {
+        $this->mustBeMember($request, $group);
+        $this->taskMustBelongTo($group, $task);
+
+        // Only the person this task is assigned to may submit it
+        abort_unless($task->assigned_to === $request->user()->id, 403);
+
+        $data = $request->validateWithBag('submit_' . $task->id, [
+            'submission_note' => ['nullable', 'string', 'max:500'],
+        ]);
+
+        $ok = $this->workflow->submit($task, $data['submission_note'] ?? null);
+
+        return back()->with(
+            'status',
+            $ok ? 'Task submitted for review.' : 'This task cannot be submitted right now.'
+        );
+    }
+
+    // NEW: the leader approves or rejects a submitted task and sets the contribution percentage
+    public function review(Request $request, Group $group, GroupTask $task): RedirectResponse
+    {
+        $this->mustBeOwner($request, $group);
+        $this->taskMustBelongTo($group, $task);
+
+        $data = $request->validateWithBag('review_task_' . $task->id, [
+            'decision' => ['required', 'in:approve,reject'],
+            'contribution_percent' => ['required', 'integer', 'between:0,100'],
+            'review_note' => ['nullable', 'string', 'max:500'],
+        ]);
+
+        $approve = $data['decision'] === 'approve';
+
+        $ok = $this->workflow->review(
+            $task,
+            $approve,
+            (int) $data['contribution_percent'],
+            $data['review_note'] ?? null
+        );
+
+        if (! $ok) {
+            return back()->with('status', 'This task is not waiting for review.');
+        }
+
+        return back()->with('status', $approve ? 'Task approved.' : 'Task rejected. The member can resubmit it.');
+    }
+
+    // OLD progress flow (will be removed when the web pages are switched over)
     public function progress(Request $request, Group $group, GroupTask $task): RedirectResponse
     {
         $this->mustBeMember($request, $group);
@@ -109,14 +177,14 @@ class GroupTaskController extends Controller
         return back()->with('status', 'Sent to the leader for approval. The bars change once it is approved.');
     }
 
-    // Leader approves a waiting update: now it counts
+    // OLD flow: leader approves a waiting update
     public function approve(Request $request, Group $group, GroupTask $task, GroupTaskUpdate $update): RedirectResponse
     {
         $this->mustBeOwner($request, $group);
         $this->taskMustBelongTo($group, $task);
         abort_unless($update->group_task_id === $task->id, 404);
 
-        $done = $this->review($request, $task, $update, 'approved', null);
+        $done = $this->reviewProgressUpdate($request, $task, $update, 'approved', null);
 
         return back()->with(
             'status',
@@ -124,7 +192,7 @@ class GroupTaskController extends Controller
         );
     }
 
-    // Leader rejects a waiting update (with an optional reason)
+    // OLD flow: leader rejects a waiting update (with an optional reason)
     public function reject(Request $request, Group $group, GroupTask $task, GroupTaskUpdate $update): RedirectResponse
     {
         $this->mustBeOwner($request, $group);
@@ -135,7 +203,7 @@ class GroupTaskController extends Controller
             'review_note' => ['nullable', 'string', 'max:500'],
         ]);
 
-        $done = $this->review($request, $task, $update, 'rejected', $data['review_note'] ?? null);
+        $done = $this->reviewProgressUpdate($request, $task, $update, 'rejected', $data['review_note'] ?? null);
 
         return back()->with(
             'status',
@@ -143,8 +211,8 @@ class GroupTaskController extends Controller
         );
     }
 
-    // Approve or reject, safely (a second click can never count twice)
-    private function review(Request $request, GroupTask $task, GroupTaskUpdate $update, string $status, ?string $reviewNote): bool
+    // OLD flow: approve or reject, safely (a second click can never count twice)
+    private function reviewProgressUpdate(Request $request, GroupTask $task, GroupTaskUpdate $update, string $status, ?string $reviewNote): bool
     {
         return DB::transaction(function () use ($request, $task, $update, $status, $reviewNote) {
             $fresh = GroupTaskUpdate::whereKey($update->id)->lockForUpdate()->first();
@@ -179,6 +247,7 @@ class GroupTaskController extends Controller
     {
         return [
             'name' => ['required', 'string', 'max:255'],
+            'subject' => ['nullable', 'string', 'max:255'],
             'description' => ['nullable', 'string', 'max:1000'],
             // The task may only be given to someone who is in THIS group
             'assigned_to' => [
@@ -186,6 +255,7 @@ class GroupTaskController extends Controller
                 Rule::exists('group_user', 'user_id')->where('group_id', $group->id),
             ],
             'priority' => ['required', 'in:low,medium,high'],
+            'contribution_percent' => ['nullable', 'integer', 'between:0,100'],
             'deadline' => ['nullable', 'date'],
         ];
     }
